@@ -92,7 +92,63 @@ CREATE TABLE IF NOT EXISTS actions (
   action_time INTEGER NOT NULL
 ) STRICT;`;
 
-const schemaVersion = 1;
+const scanSchema = `
+CREATE TABLE IF NOT EXISTS scans (
+  id TEXT PRIMARY KEY,
+  object_id TEXT NOT NULL REFERENCES objects(id),
+  institution TEXT NOT NULL REFERENCES institutions(id),
+  instrument TEXT NOT NULL REFERENCES instruments(id),
+  phase TEXT NOT NULL CHECK(phase IN ('arrival','return')),
+  observed_at INTEGER NOT NULL,
+  fingerprint TEXT NOT NULL,
+  total_points INTEGER NOT NULL CHECK(total_points > 0),
+  strip_count INTEGER NOT NULL CHECK(strip_count > 0),
+  conflict_count INTEGER NOT NULL CHECK(conflict_count >= 0),
+  run_count INTEGER NOT NULL CHECK(run_count >= 0),
+  long_run_count INTEGER NOT NULL CHECK(long_run_count >= 0)
+) STRICT;
+CREATE UNIQUE INDEX IF NOT EXISTS one_arrival_scan ON scans(object_id) WHERE phase='arrival';
+CREATE INDEX IF NOT EXISTS scan_timeline ON scans(object_id, phase, observed_at);
+CREATE TABLE IF NOT EXISTS scan_observations (
+  scan_id TEXT NOT NULL,
+  zone TEXT NOT NULL,
+  metric TEXT NOT NULL CHECK(metric IN ('width','moisture')),
+  position INTEGER NOT NULL CHECK(position >= 0),
+  value INTEGER NOT NULL,
+  strip_id INTEGER NOT NULL CHECK(strip_id >= 0),
+  PRIMARY KEY(scan_id, zone, metric, position, value, strip_id)
+) WITHOUT ROWID, STRICT;
+CREATE TABLE IF NOT EXISTS scan_points (
+  scan_id TEXT NOT NULL,
+  zone TEXT NOT NULL,
+  metric TEXT NOT NULL CHECK(metric IN ('width','moisture')),
+  position INTEGER NOT NULL CHECK(position >= 0),
+  value INTEGER NOT NULL,
+  PRIMARY KEY(scan_id, zone, metric, position)
+) WITHOUT ROWID, STRICT;
+CREATE TABLE IF NOT EXISTS scan_conflicts (
+  cursor_id INTEGER PRIMARY KEY,
+  scan_id TEXT NOT NULL,
+  zone TEXT NOT NULL,
+  metric TEXT NOT NULL CHECK(metric IN ('width','moisture')),
+  position INTEGER NOT NULL CHECK(position >= 0),
+  first_value INTEGER NOT NULL,
+  other_value INTEGER NOT NULL,
+  readings INTEGER NOT NULL CHECK(readings >= 2),
+  UNIQUE(scan_id, zone, metric, position)
+) STRICT;
+CREATE TABLE IF NOT EXISTS scan_runs (
+  cursor_id INTEGER PRIMARY KEY,
+  scan_id TEXT NOT NULL,
+  zone TEXT NOT NULL,
+  metric TEXT NOT NULL CHECK(metric IN ('width','moisture')),
+  first_position INTEGER NOT NULL CHECK(first_position >= 0),
+  last_position INTEGER NOT NULL CHECK(last_position >= first_position),
+  length INTEGER NOT NULL CHECK(length > 0),
+  reasons TEXT NOT NULL
+) STRICT;`;
+
+const schemaVersion = 2;
 
 export class CollectionDatabase {
   readonly query: DatabaseSync;
@@ -105,6 +161,12 @@ export class CollectionDatabase {
       if (row?.user_version === 0) {
         this.write(() => {
           this.query.exec(schema);
+          this.query.exec(scanSchema);
+          this.query.exec(`PRAGMA user_version = ${schemaVersion}`);
+        });
+      } else if (row?.user_version === 1) {
+        this.write(() => {
+          this.query.exec(scanSchema);
           this.query.exec(`PRAGMA user_version = ${schemaVersion}`);
         });
       } else if (row?.user_version !== schemaVersion) {

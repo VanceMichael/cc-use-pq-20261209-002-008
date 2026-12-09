@@ -3,6 +3,7 @@ import { Custody } from '../custody/handoff.js';
 import { Catalogue } from '../register/catalog.js';
 import { CollectionDatabase } from '../register/database.js';
 import { Intake } from '../register/intake.js';
+import { ScanIntake } from '../register/scan-intake.js';
 import { integer } from '../protocol/format.js';
 
 export interface LoanEvent {
@@ -23,6 +24,7 @@ export class CollectionDesk {
   readonly catalogue: Catalogue;
   readonly conservation: Conservation;
   readonly intake: Intake;
+  readonly scans: ScanIntake;
   readonly custody: Custody;
   private readonly db: CollectionDatabase;
 
@@ -32,6 +34,7 @@ export class CollectionDesk {
       this.catalogue = new Catalogue(this.db);
       this.conservation = new Conservation(this.db, this.catalogue);
       this.intake = new Intake(this.db, this.catalogue, this.conservation);
+      this.scans = new ScanIntake(this.db, this.catalogue, this.conservation);
       this.custody = new Custody(this.db, this.catalogue, this.conservation, key);
     } catch (error) {
       this.db.close();
@@ -52,6 +55,7 @@ export class CollectionDesk {
         loan,
         zones: this.catalogue.zones(id),
         surveys,
+        scans: this.scans.timeline(id),
         assessment,
         handoff: handoff ?? null,
       };

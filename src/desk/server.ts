@@ -1,8 +1,10 @@
 import { createServer, type IncomingMessage, type ServerResponse } from 'node:http';
 import { DeskFault, MAX_PACKET, type FaultCode } from '../protocol/format.js';
+import { MAX_SCAN_PACKET } from '../protocol/scan-format.js';
+import { METRICS, type Metric } from '../protocol/survey.js';
 import { CollectionDesk } from './desk.js';
 import { body, clearance, handoff, institution, instrument, jsonBody, loan, numericParameter,
-  registerFilter } from './http-input.js';
+  registerFilter, streamBody } from './http-input.js';
 
 const failureStatus: Record<FaultCode, number> = {
   invalid: 400,
@@ -68,6 +70,44 @@ async function route(desk: CollectionDesk, req: IncomingMessage, res: ServerResp
     if (handoffId) {
       return send(res, 200, desk.custody.receipt(handoffId));
     }
+    const scanView = pathId(path, /^\/scans\/([^/]+)$/);
+    if (scanView) {
+      return send(res, 200, desk.scans.summary(scanView));
+    }
+    const scanRuns = pathId(path, /^\/scans\/([^/]+)\/runs$/);
+    if (scanRuns) {
+      const after = numericParameter(url.searchParams, 'after', 0, 0, Number.MAX_SAFE_INTEGER);
+      const limit = numericParameter(url.searchParams, 'limit', 50, 1, 200);
+      return send(res, 200, desk.scans.runs(scanRuns, after, limit));
+    }
+    const scanConflicts = pathId(path, /^\/scans\/([^/]+)\/conflicts$/);
+    if (scanConflicts) {
+      const after = numericParameter(url.searchParams, 'after', 0, 0, Number.MAX_SAFE_INTEGER);
+      const limit = numericParameter(url.searchParams, 'limit', 50, 1, 200);
+      return send(res, 200, desk.scans.conflicts(scanConflicts, after, limit));
+    }
+    const pointMatch = /^\/scans\/([^/]+)\/points\/([^/]+)\/([^/]+)\/([^/]+)$/.exec(path);
+    if (pointMatch) {
+      let scanId: string;
+      let zone: string;
+      let metric: Metric;
+      let positionText: string;
+      try {
+        scanId = decodeURIComponent(pointMatch[1] as string);
+        zone = decodeURIComponent(pointMatch[2] as string);
+        metric = decodeURIComponent(pointMatch[3] as string) as Metric;
+        positionText = decodeURIComponent(pointMatch[4] as string);
+      } catch {
+        throw new DeskFault('invalid', 'malformed identifier encoding');
+      }
+      if (!METRICS.includes(metric)) {
+        throw new DeskFault('invalid', 'unsupported scan metric');
+      }
+      if (!/^\d+$/.test(positionText)) {
+        throw new DeskFault('invalid', 'scan position must be a non-negative integer');
+      }
+      return send(res, 200, desk.scans.point(scanId, zone, metric, Number(positionText)));
+    }
   }
   if (req.method === 'POST') {
     if (path === '/institutions') {
@@ -88,6 +128,13 @@ async function route(desk: CollectionDesk, req: IncomingMessage, res: ServerResp
     if (path === '/surveys') {
       const input = await body(req, MAX_PACKET, 'application/octet-stream');
       const result = desk.intake.accept(input);
+      return send(res, result.repeated ? 200 : 201, result);
+    }
+    if (path === '/scans') {
+      // A bounded multi-megabyte scan can legitimately take longer than the
+      // ten-second request timeout; the byte budget still caps the work.
+      req.setTimeout(0);
+      const result = await desk.scans.accept(streamBody(req, MAX_SCAN_PACKET));
       return send(res, result.repeated ? 200 : 201, result);
     }
     const reviewId = pathId(path, /^\/surveys\/([^/]+)\/clearance$/);

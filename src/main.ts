@@ -4,6 +4,8 @@ import { createDeskServer } from './desk/server.js';
 import { verifyReceipt } from './custody/receipt.js';
 import { decodeSurvey } from './protocol/survey.js';
 import { MAX_PACKET, integer } from './protocol/format.js';
+import { MAX_SCAN_PACKET, ScanStreamParser, type ScanStrip } from './protocol/scan-format.js';
+import { open, constants } from 'node:fs/promises';
 
 function loadKey(): Buffer {
   const hex = process.env.DESK_KEY ?? '';
@@ -55,6 +57,14 @@ async function run(args: string[]): Promise<void> {
       console.log(JSON.stringify(survey, null, 2));
       return;
     }
+    case 'inspect-scan': {
+      if (args.length !== 2) {
+        throw new Error('Usage: npm start -- inspect-scan SCAN');
+      }
+      const report = await inspectScanFile(args[1]);
+      console.log(JSON.stringify(report, null, 2));
+      return;
+    }
     case 'check-pair': {
       if (args.length !== 4) {
         throw new Error('Usage: npm start -- check-pair RECEIPT ARRIVAL RETURN');
@@ -70,7 +80,59 @@ async function run(args: string[]): Promise<void> {
       return;
     }
     default:
-      throw new Error('Usage: npm start -- serve | verify RECEIPT | inspect-survey SURVEY | check-pair RECEIPT ARRIVAL RETURN');
+      throw new Error('Usage: npm start -- serve | verify RECEIPT | inspect-survey SURVEY | inspect-scan SCAN | check-pair RECEIPT ARRIVAL RETURN');
+  }
+}
+
+async function inspectScanFile(path: string) {
+  const file = await open(path, constants.O_RDONLY | constants.O_NONBLOCK);
+  const zoneStats = new Map<string, { zone: string; metric: string; points: number; sum: number;
+    min: number; max: number }>();
+  try {
+    const initial = await file.stat();
+    if (!initial.isFile()) {
+      throw new Error('input must be a regular packet file');
+    }
+    if (initial.size > MAX_SCAN_PACKET) {
+      throw new Error('scan packet exceeds the byte limit');
+    }
+    const parser = new ScanStreamParser({
+      onHeader() {},
+      onStrip(strip: ScanStrip) {
+        const key = `${strip.zone}/${strip.metric}`;
+        const stat = zoneStats.get(key) ?? { zone: strip.zone, metric: strip.metric,
+          points: 0, sum: 0, min: Number.POSITIVE_INFINITY, max: Number.NEGATIVE_INFINITY };
+        for (let index = 0; index < strip.values.length; index += 1) {
+          const value = strip.values[index] as number;
+          stat.points += 1;
+          stat.sum += value;
+          stat.min = Math.min(stat.min, value);
+          stat.max = Math.max(stat.max, value);
+        }
+        zoneStats.set(key, stat);
+      },
+    });
+    const bufferSize = 64 * 1024;
+    let position = 0;
+    for (;;) {
+      // Allocate per read so a frame tail the parser retains is never overwritten.
+      const buffer = Buffer.allocUnsafe(bufferSize);
+      const result = await file.read(buffer, 0, buffer.length, position);
+      if (result.bytesRead === 0) {
+        break;
+      }
+      parser.push(buffer.subarray(0, result.bytesRead));
+      position += result.bytesRead;
+    }
+    const meta = parser.finish();
+    return {
+      ...meta,
+      zones: [...zoneStats.values()].sort((left, right) =>
+        left.zone.localeCompare(right.zone) || left.metric.localeCompare(right.metric))
+        .map(({ sum, ...stat }) => ({ ...stat, mean: sum / stat.points })),
+    };
+  } finally {
+    await file.close();
   }
 }
 

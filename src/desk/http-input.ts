@@ -8,6 +8,30 @@ import type { RegisterFilter } from './desk.js';
 
 const JSON_BYTES = 48 * 1024;
 
+/**
+ * Streams an octet-stream request with a strict byte budget. The returned
+ * iterable yields each network chunk exactly once and never buffers the whole
+ * body, so import-side parsing stays bounded by its frame size.
+ */
+export async function* streamBody(req: IncomingMessage, limit: number): AsyncGenerator<Buffer> {
+  if (req.headers['content-type']?.split(';', 1)[0].trim().toLowerCase() !== 'application/octet-stream') {
+    throw new DeskFault('invalid', 'expected content type application/octet-stream');
+  }
+  const declared = req.headers['content-length'];
+  if (declared !== undefined && (!/^\d+$/.test(declared) || Number(declared) > limit)) {
+    throw new DeskFault('too-large', 'request body exceeds its byte budget');
+  }
+  let consumed = 0;
+  for await (const chunk of req.iterator({ destroyOnReturn: false })) {
+    const bytes = Buffer.from(chunk);
+    consumed += bytes.length;
+    if (consumed > limit) {
+      throw new DeskFault('too-large', 'request body exceeds its byte budget');
+    }
+    yield bytes;
+  }
+}
+
 export async function body(req: IncomingMessage, limit: number, media: string): Promise<Buffer> {
   if (req.headers['content-type']?.split(';', 1)[0].trim().toLowerCase() !== media) {
     throw new DeskFault('invalid', `expected content type ${media}`);
